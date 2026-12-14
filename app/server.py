@@ -36,6 +36,7 @@ PORT = int(os.environ.get("PORT", "8200"))
 
 WIDTH, HEIGHT = 896, 1152  # close to the shape of a Letter page
 MAX_IDEA = 300
+PAGES_AT_ONCE = 24  # how many earlier pages to list per request
 MAX_UPLOAD = 40 * 1024 * 1024  # bytes
 TIME_LIMIT = 300  # seconds for one drawing
 
@@ -202,7 +203,7 @@ async def create_page(request):
         async with request.app["one_at_a_time"]:
             picture = await draw(request.app, model, prompt, seed, photo)
         page = await asyncio.to_thread(make_page, picture)
-        await asyncio.to_thread(save_page, page, PAGES / name)
+        await asyncio.to_thread(save_page, page, PAGES / name, idea or "From a photo")
     except (DrawingError, ValueError) as error:
         return problem(str(error), 502)
     except aiohttp.ClientError as error:
@@ -215,6 +216,39 @@ async def create_page(request):
             "sideways": page.width > page.height,
         }
     )
+
+
+def earlier_pages(before):
+    """Saved pages, newest first, starting after the one named `before`."""
+    # Names start with the date and time, so sorting by name sorts by age.
+    names = sorted((file.stem for file in PAGES.glob("*.pdf")), reverse=True)
+    if before:
+        names = [name for name in names if name < before]
+    pages = []
+    for name in names[:PAGES_AT_ONCE]:
+        match = re.fullmatch(r"(\d{8}-\d{6})-(.+?)(?:-flux\d)?-\d+", name)
+        try:
+            made = time.strptime(match[1], "%Y%m%d-%H%M%S")
+            with Image.open(PAGES / f"{name}.png") as picture:
+                # Pages from before titles were saved only have the shortened idea in their name.
+                title = picture.info.get("Title") or match[2].replace("-", " ").capitalize()
+                sideways = picture.width > picture.height
+        except (OSError, TypeError, ValueError):
+            continue  # not one of ours, or its picture is missing
+        pages.append(
+            {
+                "title": "From a photo" if title == "Photo" else title,
+                "made": time.strftime("%Y-%m-%dT%H:%M:%S", made),
+                "png": f"/pages/{name}.png",
+                "pdf": f"/pages/{name}.pdf",
+                "sideways": sideways,
+            }
+        )
+    return {"pages": pages, "next": names[PAGES_AT_ONCE - 1] if len(names) > PAGES_AT_ONCE else None}
+
+
+async def list_pages(request):
+    return web.json_response(await asyncio.to_thread(earlier_pages, request.query.get("before")))
 
 
 async def list_models(request):
@@ -269,6 +303,7 @@ def main():
     app.cleanup_ctx.append(background)
     app.router.add_get("/", home)
     app.router.add_get("/api/models", list_models)
+    app.router.add_get("/api/pages", list_pages)
     app.router.add_post("/api/page", create_page)
     app.router.add_static("/pages", PAGES)
     wifi = "--wifi" in sys.argv

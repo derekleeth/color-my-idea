@@ -105,6 +105,17 @@
   figcaption { min-height: 44px; margin-top: 14px; }
   figcaption a { display: inline-block; padding: 8px 20px; border: 3px solid var(--ink); border-radius: 12px; background: var(--paper); color: var(--ink); font-weight: 700; text-decoration: none; }
   figcaption a:hover { background: var(--ink); color: var(--paper); }
+
+  #earlier { margin-top: 56px; }
+  h2 { margin: 0; font-size: 28px; }
+  #earlier > p { margin: 4px 0 20px; color: var(--soft); }
+  #shelf { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 24px 20px; align-items: end; }
+  #shelf a { display: block; color: inherit; text-decoration: none; }
+  #shelf a:hover .title { text-decoration: underline; }
+  #shelf .title { display: -webkit-box; margin-top: 10px; overflow: hidden; font-size: 16px; font-weight: 600; line-height: 1.3; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+  #shelf time { color: var(--soft); font-size: 14px; }
+  #more { display: block; margin: 28px auto 0; background: var(--paper); color: var(--ink); }
+  #more:hover { background: var(--ink); color: var(--paper); }
   @media (prefers-reduced-motion: reduce) { h1 span { transition: none; } }
 </style>
 </head>
@@ -136,6 +147,13 @@
 
   <p id="status" role="status"></p>
   <section id="sheets" aria-label="Coloring pages"></section>
+
+  <section id="earlier" aria-labelledby="earlier-title" hidden>
+    <h2 id="earlier-title">Earlier pages</h2>
+    <p>Pick one to print it again.</p>
+    <div id="shelf"></div>
+    <button type="button" id="more" hidden>Show more</button>
+  </section>
 </main>
 
 <script>
@@ -220,6 +238,40 @@
   $("models").addEventListener("change", (event) => localStorage.setItem("model", event.target.value));
   listModels().catch(() => say("Lost touch with the app. Check that it's still running on the computer, then refresh.", true));
 
+  // Every page ever drawn, newest first, a screenful at a time.
+  let nextPage = null;
+  async function listEarlier(before) {
+    const reply = await fetch("/api/pages" + (before ? `?before=${encodeURIComponent(before)}` : ""));
+    if (!reply.ok) return;
+    const { pages, next } = await reply.json();
+    const cards = pages.map(({ title, made, png, pdf, sideways }) => {
+      const card = document.createElement("a");
+      card.href = pdf;
+      card.target = "_blank";
+      card.innerHTML = '<div class="sheet"><img alt="" loading="lazy"></div><span class="title"></span><time></time>';
+      card.querySelector(".sheet").classList.toggle("sideways", sideways);
+      card.querySelector("img").src = png;
+      card.querySelector(".title").textContent = title;
+      const time = card.querySelector("time");
+      time.dateTime = made;
+      time.textContent = new Date(made).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+      return card;
+    });
+    if (before) $("shelf").append(...cards);
+    else $("shelf").replaceChildren(...cards);
+    nextPage = next;
+    $("more").hidden = !next;
+    $("earlier").hidden = !$("shelf").children.length;
+    return cards[0];
+  }
+  $("more").addEventListener("click", async () => {
+    $("more").disabled = true;
+    const first = await listEarlier(nextPage).catch(() => say("Lost touch with the app. Check that it's still running on the computer, then try again.", true));
+    $("more").disabled = false;
+    first?.focus({ preventScroll: true });
+  });
+  listEarlier().catch(() => {}); // listModels already reports a lost connection
+
   $("idea").addEventListener("keydown", (event) => {
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
@@ -239,6 +291,7 @@
     if (photo) request.set("photo", photo);
 
     $("go").disabled = true;
+    listEarlier().catch(() => {}); // the pages about to be replaced move to the shelf
     words.forEach((word) => word.classList.remove("done"));
     const figures = Array.from({ length: COUNT }, blankSheet);
     $("sheets").replaceChildren(...figures);

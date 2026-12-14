@@ -1,7 +1,7 @@
 """Turn a generated drawing into a clean, print-ready Letter page."""
 
 import numpy as np
-from PIL import Image
+from PIL import Image, PngImagePlugin
 from scipy import ndimage
 
 DPI = 300
@@ -49,7 +49,11 @@ def make_page(picture):
     return page
 
 
-def save_page(page, stem):
-    """Write <stem>.pdf for printing and <stem>.png for the screen."""
+def save_page(page, stem, title):
+    """Write <stem>.pdf for printing and <stem>.png, which also holds the title, for the screen."""
+    info = PngImagePlugin.PngInfo()
+    info.add_itxt("Title", title)
     page.convert("1").save(stem.with_suffix(".pdf"), resolution=DPI)
-    page.resize((page.width // 3, page.height // 3), Image.Resampling.LANCZOS).save(stem.with_suffix(".png"))
+    page.resize((page.width // 3, page.height // 3), Image.Resampling.LANCZOS).save(
+        stem.with_suffix(".png"), pnginfo=info
+    )
