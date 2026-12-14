@@ -125,12 +125,23 @@
   #delete { background: var(--red); color: #fff; }
   #delete:hover { background: #a61e21; }
   #delete:disabled { background: var(--soft); }
-  #shelf a { display: block; color: inherit; text-decoration: none; }
-  #shelf a:hover .title { text-decoration: underline; }
+  .open { display: block; width: 100%; padding: 0; border: 0; border-radius: 0; background: none; color: inherit; font: inherit; text-align: left; }
+  .open:hover { background: none; }
+  #shelf .open:hover .title { text-decoration: underline; }
   #shelf .title { display: -webkit-box; margin-top: 10px; overflow: hidden; font-size: 16px; font-weight: 600; line-height: 1.3; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
   #shelf time { color: var(--soft); font-size: 14px; }
   #more { display: block; margin: 28px auto 0; background: var(--paper); color: var(--ink); }
   #more:hover { background: var(--ink); color: var(--paper); }
+
+  #preview { max-width: min(94vw, 900px); max-height: 96dvh; padding: 18px; border: 3px solid var(--ink); border-radius: 18px; background: var(--desk); color: var(--ink); }
+  #preview::backdrop { background: #17171ccc; }
+  #preview-title { font-size: 22px; line-height: 1.25; overflow-wrap: anywhere; }
+  #preview-picture { display: block; width: auto; height: auto; max-width: 100%; max-height: calc(96dvh - 230px); margin: 14px auto; background: var(--paper); box-shadow: 0 1px 2px #17171c33, 0 10px 24px #17171c22; }
+  .actions { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; }
+  .actions a { padding: 8px 18px; border: 3px solid var(--ink); border-radius: 12px; background: var(--paper); color: var(--ink); font-weight: 700; text-decoration: none; }
+  .actions a:hover { background: var(--ink); color: var(--paper); }
+  .actions #print { background: var(--blue); color: #fff; }
+  .actions #print:hover { background: #185fab; }
   @media (prefers-reduced-motion: reduce) { h1 span { transition: none; } }
 </style>
 </head>
@@ -169,7 +180,7 @@
       <h2 id="earlier-title">Earlier pages</h2>
       <button type="button" class="small" id="select">Select pages</button>
     </div>
-    <p id="hint">Pick one to print it again.</p>
+    <p id="hint">Pick one to see it bigger, print it or download it.</p>
     <div id="shelf"></div>
     <button type="button" id="more" hidden>Show more</button>
     <div id="bar" hidden>
@@ -180,6 +191,19 @@
       <button type="button" class="small" id="done">Cancel</button>
     </div>
   </section>
+
+  <dialog id="preview" aria-labelledby="preview-title">
+    <div class="heading">
+      <h2 id="preview-title"></h2>
+      <button type="button" class="small" id="close">Close</button>
+    </div>
+    <img id="preview-picture" alt="">
+    <div class="actions">
+      <a id="print" target="_blank">Open to print</a>
+      <a id="get-png" download>Download PNG</a>
+      <a id="get-svg" download>Download SVG</a>
+    </div>
+  </dialog>
 </main>
 
 <script>
@@ -216,7 +240,12 @@
     picture.src = page.png;
     picture.alt = `Coloring page ${number}: ${idea}`;
     sheet.classList.toggle("sideways", page.sideways);
-    sheet.replaceChildren(picture);
+    const open = document.createElement("button");
+    open.type = "button";
+    open.className = "open";
+    open.append(picture);
+    open.addEventListener("click", () => preview(page));
+    sheet.replaceChildren(open);
 
     const link = document.createElement("a");
     link.href = page.pdf;
@@ -244,6 +273,24 @@
   });
   showPhoto(); // the browser may keep the photo when the page reloads
 
+  function preview({ name, title, png, pdf, sideways }) {
+    $("preview-title").textContent = title;
+    $("preview-picture").width = sideways ? 1100 : 850;
+    $("preview-picture").height = sideways ? 850 : 1100;
+    $("preview-picture").src = png;
+    $("preview-picture").alt = `Coloring page: ${title}`;
+    $("print").href = pdf;
+    $("get-png").href = `/download/${name}.png`;
+    $("get-svg").href = `/download/${name}.svg`;
+    $("preview").showModal();
+  }
+  $("close").addEventListener("click", () => $("preview").close());
+  $("preview").addEventListener("click", (event) => {
+    const box = $("preview").getBoundingClientRect();
+    const inside = event.clientX >= box.left && event.clientX <= box.right && event.clientY >= box.top && event.clientY <= box.bottom;
+    if (event.target === $("preview") && !inside) $("preview").close();
+  });
+
   // Offer the installed models, and remember the last one used.
   async function listModels() {
     const models = await (await fetch("/api/models")).json();
@@ -270,14 +317,15 @@
     const reply = await fetch("/api/pages" + (before ? `?before=${encodeURIComponent(before)}` : ""));
     if (!reply.ok) return;
     const { pages, next } = await reply.json();
-    const cards = pages.map(({ name, title, made, png, pdf, sideways }) => {
+    const cards = pages.map((page) => {
+      const { name, title, made, png, sideways } = page;
       const card = document.createElement("div");
       card.className = "card";
       card.dataset.name = name;
       card.innerHTML =
-        '<a target="_blank"><div class="sheet"><img alt="" loading="lazy"></div><span class="title"></span><time></time></a>' +
+        '<button type="button" class="open"><span class="sheet"><img alt="" loading="lazy"></span><span class="title"></span><time></time></button>' +
         '<label class="tick"><input type="checkbox"></label>';
-      card.querySelector("a").href = pdf;
+      card.querySelector(".open").addEventListener("click", () => preview(page));
       card.querySelector("input").setAttribute("aria-label", `Select ${title}`);
       card.querySelector(".sheet").classList.toggle("sideways", sideways);
       card.querySelector("img").src = png;
@@ -299,7 +347,7 @@
     $("more").disabled = true;
     const first = await listEarlier(nextPage).catch(() => say("Lost touch with the app. Check that it's still running on the computer, then try again.", true));
     $("more").disabled = false;
-    first?.querySelector(selecting ? "input" : "a").focus({ preventScroll: true });
+    first?.querySelector(selecting ? "input" : ".open").focus({ preventScroll: true });
   });
 
   // Select mode: each card gets a checkbox, and a bar with the actions stays in view.
@@ -311,11 +359,11 @@
   function setSelecting(on) {
     selecting = on;
     for (const card of $("shelf").children) {
-      card.querySelector("a").inert = on;
+      card.querySelector(".open").inert = on;
       card.querySelector(".tick").hidden = !on;
       if (!on) card.querySelector("input").checked = false;
     }
-    $("hint").textContent = on ? "Tick the pages you don't want." : "Pick one to print it again.";
+    $("hint").textContent = on ? "Tick the pages you don't want." : "Pick one to see it bigger, print it or download it.";
     $("select").hidden = on || !$("shelf").children.length;
     showBar();
   }

@@ -14,6 +14,7 @@ import socket
 import subprocess
 import sys
 import time
+import urllib.parse
 import uuid
 import webbrowser
 from pathlib import Path
@@ -25,6 +26,7 @@ from PIL import Image, ImageOps
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))  # ComfyUI's bundled Python leaves this out
 
+from downloads import read_page, to_png, to_svg  # noqa: E402
 from lineart import make_page, save_page  # noqa: E402
 from models import MODELS, installed  # noqa: E402
 
@@ -231,13 +233,28 @@ async def create_page(request):
     except aiohttp.ClientError as error:
         print("Lost ComfyUI:", error, file=sys.stderr)
         return problem("Lost touch with the drawing engine. Try again.", 502)
-    return web.json_response(
-        {
-            "png": f"/pages/{name}.png",
-            "pdf": f"/pages/{name}.pdf",
-            "sideways": page.width > page.height,
-        }
-    )
+    return web.json_response(describe(name))
+
+
+def describe(name):
+    """What the page needs to show a saved drawing, or None if `name` isn't one."""
+    match = re.fullmatch(r"(\d{8}-\d{6})-([a-z0-9-]+?)(?:-flux\d)?-\d+", name)
+    try:
+        made = time.strptime(match[1], "%Y%m%d-%H%M%S")
+        with Image.open(PAGES / f"{name}.png") as picture:
+            # Pages from before titles were saved only have the shortened idea in their name.
+            title = picture.info.get("Title") or match[2].replace("-", " ").capitalize()
+            sideways = picture.width > picture.height
+    except (OSError, TypeError, ValueError):
+        return None
+    return {
+        "name": name,
+        "title": "From a photo" if title == "Photo" else title,
+        "made": time.strftime("%Y-%m-%dT%H:%M:%S", made),
+        "png": f"/pages/{name}.png",
+        "pdf": f"/pages/{name}.pdf",
+        "sideways": sideways,
+    }
 
 
 def earlier_pages(before):
@@ -246,28 +263,35 @@ def earlier_pages(before):
     names = sorted((file.stem for file in PAGES.glob("*.pdf")), reverse=True)
     if before:
         names = [name for name in names if name < before]
-    pages = []
-    for name in names[:PAGES_AT_ONCE]:
-        match = re.fullmatch(r"(\d{8}-\d{6})-(.+?)(?:-flux\d)?-\d+", name)
-        try:
-            made = time.strptime(match[1], "%Y%m%d-%H%M%S")
-            with Image.open(PAGES / f"{name}.png") as picture:
-                # Pages from before titles were saved only have the shortened idea in their name.
-                title = picture.info.get("Title") or match[2].replace("-", " ").capitalize()
-                sideways = picture.width > picture.height
-        except (OSError, TypeError, ValueError):
-            continue  # not one of ours, or its picture is missing
-        pages.append(
-            {
-                "name": name,
-                "title": "From a photo" if title == "Photo" else title,
-                "made": time.strftime("%Y-%m-%dT%H:%M:%S", made),
-                "png": f"/pages/{name}.png",
-                "pdf": f"/pages/{name}.pdf",
-                "sideways": sideways,
-            }
-        )
+    pages = [page for page in map(describe, names[:PAGES_AT_ONCE]) if page]
     return {"pages": pages, "next": names[PAGES_AT_ONCE - 1] if len(names) > PAGES_AT_ONCE else None}
+
+
+async def download(request):
+    """A full-size PNG or SVG of a page, made when asked for."""
+    name, kind = request.match_info["name"], request.match_info["kind"]
+    page = describe(name)
+    if not page:
+        return problem("That page isn't here any more.", 404)
+
+    def convert():
+        drawing = read_page(PAGES / f"{name}.pdf")
+        return to_png(drawing) if kind == "png" else to_svg(drawing, page["title"])
+
+    try:
+        body = await asyncio.to_thread(convert)
+    except (OSError, ValueError) as error:
+        print("Couldn't convert a page:", error, file=sys.stderr)
+        return problem("That page couldn't be converted.", 500)
+    filename = re.sub(r'[\x00-\x1f\\/:*?"<>|]+', " ", page["title"])[:80].strip(" .") or "Coloring page"
+    return web.Response(
+        body=body,
+        content_type="image/png" if kind == "png" else "image/svg+xml",
+        headers={
+            "Content-Disposition": f'attachment; filename="coloring-page.{kind}"; '
+            f"filename*=UTF-8''{urllib.parse.quote(filename)}.{kind}"
+        },
+    )
 
 
 async def list_pages(request):
@@ -364,6 +388,7 @@ def main():
     app.router.add_get("/api/pages", list_pages)
     app.router.add_post("/api/pages/delete", page_mover(PAGES, DELETED))
     app.router.add_post("/api/pages/restore", page_mover(DELETED, PAGES))
+    app.router.add_get(r"/download/{name:[a-z0-9-]+}.{kind:png|svg}", download)
     app.router.add_post("/api/page", create_page)
     app.router.add_static("/pages", PAGES)
     wifi = "--wifi" in sys.argv

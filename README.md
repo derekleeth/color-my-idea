@@ -15,8 +15,8 @@ leave the machine.
 3. Get three versions, about 10 seconds each on an RTX 4060 laptop (8 GB),
    or 24 from a photo.
 4. Print your favorite as a clean black-and-white Letter PDF.
-5. Find any earlier page at the bottom of the screen and print it again, or
-   use **Select pages** to delete the ones you don't want.
+5. Pick any page, new or old, to see it bigger, print it, or download it as a
+   full-size PNG or a scalable SVG. Use **Select pages** to delete old ones.
 
 The drawing runs through [ComfyUI](https://github.com/comfyanonymous/ComfyUI)
 with either FLUX.3 klein (the default) or FLUX.2 klein 4B. If both are
