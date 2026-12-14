@@ -1,0 +1,39 @@
+# Secrets
+.env
+.env.*
+!.env.example
+.dev.vars
+*.pem
+*.key
+
+# Uploaded pictures and generated pages (may include family photos)
+/input/
+/output/
+/uploads/
+/library/
+
+# Model files
+/models/
+*.safetensors
+*.gguf
+*.ckpt
+*.pt
+*.pth
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Node / Cloudflare
+node_modules/
+dist/
+.wrangler/
+
+# Editors and OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.log
