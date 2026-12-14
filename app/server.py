@@ -40,27 +40,46 @@ PAGES_AT_ONCE = 24  # how many earlier pages to list per request
 MAX_UPLOAD = 40 * 1024 * 1024  # bytes
 TIME_LIMIT = 300  # seconds for one drawing
 
+# Asking for "patterns" or a "full background" makes FLUX.3 fill the page with
+# oddities, so only the silly styles do that.
 STYLES = {
     "toddler": "Very simple drawing for a toddler: one big subject filling the page, "
     "extra thick black outlines, very few details, empty background",
     "kid": "Thick clean black outlines, simple shapes, large empty areas to color in",
-    "big-kid": "Clean black outlines with lots of fun details, patterns and a full background scene to color in",
+    "big-kid": "Clean black outlines with interesting details on the main subject, in a simple believable setting "
+    "with a few background objects that fit the scene, open white space to color in",
+}
+SILLY_STYLES = {
+    "toddler": "Very simple drawing for a toddler: one big subject, extra thick black outlines, "
+    "with a few big silly things floating in the background",
+    "kid": "Thick clean black outlines and simple shapes, with a background full of big silly surprises",
+    "big-kid": "Clean black outlines with lots of fun details and patterns, and a full background scene "
+    "packed with silly creatures and surprises",
 }
 PROMPT = (
     "Black and white children's coloring book page of {idea}. {style}. "
     "Pure white background, no shading, no gray, no color, no text."
 )
-# Photos are full of clutter, so each age says what to leave out.
+# Photos are full of clutter, so each age says what to do with the background.
 PHOTO_STYLES = {
     "toddler": "Turn the main subject of this photo into a very simple cute cartoon for a toddler's coloring book. "
-    "Remove the entire background and leave it blank white. Extra thick black outlines, big rounded shapes, "
+    "{background} Extra thick black outlines, big rounded shapes, "
     "only a few lines, no texture, no fur or hair strands, no patterns",
     "kid": "Turn this photo into a simple cartoon page for a children's coloring book. "
-    "Keep the main subjects and their poses. Remove the clutter and keep just a few large, simple background "
-    "objects that fit the place. Thick clean black outlines, smooth surfaces with no texture, large empty areas to color in",
+    "Keep the main subjects and their poses. {background} "
+    "Thick clean black outlines, smooth surfaces with no texture, large empty areas to color in",
     "big-kid": "Redraw this photo as a detailed children's coloring book page. "
-    "Keep the same subjects, poses and background. Clean black outlines with fun details to color in",
+    "Keep the same subjects and poses. {background} Clean black outlines with fun details to color in",
 }
+PHOTO_BACKGROUNDS = {
+    "toddler": "Remove the entire background and leave it blank white.",
+    "kid": "Remove the clutter and keep just a few large, simple background objects that fit the place.",
+    "big-kid": "Keep the same background.",
+}
+SILLY_PHOTO_BACKGROUND = (
+    "Erase the original background completely, with nothing left of the real place. "
+    "Surround the subject with big funny cartoon creatures and silly floating things instead."
+)
 PHOTO_PROMPT = "{style}.{change} Only black outlines on pure white, no shading, no gray, no color, no text."
 
 
@@ -175,6 +194,7 @@ async def create_page(request):
 
     idea = " ".join(str(form.get("idea", "")).split()).rstrip(".")
     age = form.get("age")
+    silly = form.get("silly") == "on"
     upload = form.get("photo")
     if age not in STYLES:
         return problem("Pick an age.")
@@ -190,9 +210,10 @@ async def create_page(request):
             photo = await asyncio.to_thread(prepare_photo, upload.file.read())
         except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
             return problem("That photo couldn't be opened. Use a JPG, PNG or WebP picture.")
-        prompt = PHOTO_PROMPT.format(change=f" Also change this: {idea}." if idea else "", style=PHOTO_STYLES[age])
+        style = PHOTO_STYLES[age].format(background=SILLY_PHOTO_BACKGROUND if silly else PHOTO_BACKGROUNDS[age])
+        prompt = PHOTO_PROMPT.format(change=f" Also change this: {idea}." if idea else "", style=style)
     elif idea:
-        prompt = PROMPT.format(idea=idea, style=STYLES[age])
+        prompt = PROMPT.format(idea=idea, style=(SILLY_STYLES if silly else STYLES)[age])
     else:
         return problem("Type an idea or add a photo.")
 

@@ -10,7 +10,8 @@ leave the machine.
 
 1. Describe a page ("a bunny riding a unicorn over a rainbow"), or add a photo
    and, if you like, a change ("add a wizard hat").
-2. Pick an age, which sets how simple or detailed the drawing is.
+2. Pick an age, which sets how simple or detailed the drawing is. Switch on
+   **Silly background** for surprises.
 3. Get three versions, about 10 seconds each on an RTX 4060 laptop (8 GB),
    or 24 from a photo.
 4. Print your favorite as a clean black-and-white Letter PDF.

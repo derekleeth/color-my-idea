@@ -69,6 +69,8 @@
   [hidden] { display: none !important; }
   .choice span { display: block; padding: 6px 14px; border: 2px solid var(--ink); border-radius: 99px; background: var(--paper); }
   .choice input:checked + span { background: var(--ink); color: var(--paper); }
+  .choice [type=checkbox] + span::before { content: "\2610\00a0"; }
+  .choice [type=checkbox]:checked + span::before { content: "\2611\00a0"; }
   button {
     padding: 12px 26px;
     border: 3px solid var(--ink);
@@ -141,6 +143,7 @@
       <fieldset id="models" hidden>
         <legend>Model</legend>
       </fieldset>
+      <label class="choice"><input type="checkbox" name="silly"><span>Silly background</span></label>
       <button id="go">Draw 3 pages</button>
     </div>
   </form>
@@ -286,8 +289,8 @@
     if (!idea && !photo) return say("Type an idea or add a photo first.", true);
     const request = new FormData();
     request.set("idea", idea);
-    request.set("age", new FormData($("form")).get("age"));
-    request.set("model", new FormData($("form")).get("model") ?? "");
+    const choices = new FormData($("form"));
+    for (const name of ["age", "model", "silly"]) request.set(name, choices.get(name) ?? "");
     if (photo) request.set("photo", photo);
 
     $("go").disabled = true;
