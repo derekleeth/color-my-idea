@@ -15,7 +15,8 @@ leave the machine.
 3. Get three versions, about 10 seconds each on an RTX 4060 laptop (8 GB),
    or 24 from a photo.
 4. Print your favorite as a clean black-and-white Letter PDF.
-5. Find any earlier page at the bottom of the screen and print it again.
+5. Find any earlier page at the bottom of the screen and print it again, or
+   use **Select pages** to delete the ones you don't want.
 
 The drawing runs through [ComfyUI](https://github.com/comfyanonymous/ComfyUI)
 with either FLUX.3 klein (the default) or FLUX.2 klein 4B. If both are
@@ -88,5 +89,6 @@ coloring book add-on.
 
 The app only accepts connections from the computer it runs on, unless you start
 it with `start-wifi.bat`. Photos are deleted as soon as each page is drawn.
-Finished pages are saved in `output/`, which git ignores along with model files
-and API keys.
+Finished pages are saved in `output/pages`, and deleted ones move to
+`output/deleted` until you empty that folder. Git ignores all of `output/`,
+along with model files and API keys.

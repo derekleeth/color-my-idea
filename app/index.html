@@ -112,6 +112,19 @@
   h2 { margin: 0; font-size: 28px; }
   #earlier > p { margin: 4px 0 20px; color: var(--soft); }
   #shelf { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 24px 20px; align-items: end; }
+  .heading { display: flex; gap: 14px; align-items: center; justify-content: space-between; }
+  .card { position: relative; }
+  .tick { position: absolute; inset: -8px; border: 4px solid transparent; border-radius: 12px; cursor: pointer; }
+  .tick:has(:checked) { border-color: var(--red); }
+  .tick:has(:focus-visible) { outline: 4px solid var(--blue); outline-offset: 2px; }
+  .tick input { width: 28px; height: 28px; margin: 12px; accent-color: var(--red); cursor: pointer; }
+  #bar { position: sticky; bottom: 12px; z-index: 1; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 24px; padding: 12px 16px; border: 3px solid var(--ink); border-radius: 14px; background: var(--paper); }
+  #count { flex: 1 1 130px; font-weight: 600; }
+  .small { padding: 6px 14px; border-width: 2px; border-radius: 12px; background: var(--paper); color: var(--ink); font-weight: 600; }
+  .small:hover { background: var(--ink); color: var(--paper); }
+  #delete { background: var(--red); color: #fff; }
+  #delete:hover { background: #a61e21; }
+  #delete:disabled { background: var(--soft); }
   #shelf a { display: block; color: inherit; text-decoration: none; }
   #shelf a:hover .title { text-decoration: underline; }
   #shelf .title { display: -webkit-box; margin-top: 10px; overflow: hidden; font-size: 16px; font-weight: 600; line-height: 1.3; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
@@ -152,10 +165,20 @@
   <section id="sheets" aria-label="Coloring pages"></section>
 
   <section id="earlier" aria-labelledby="earlier-title" hidden>
-    <h2 id="earlier-title">Earlier pages</h2>
-    <p>Pick one to print it again.</p>
+    <div class="heading">
+      <h2 id="earlier-title">Earlier pages</h2>
+      <button type="button" class="small" id="select">Select pages</button>
+    </div>
+    <p id="hint">Pick one to print it again.</p>
     <div id="shelf"></div>
     <button type="button" id="more" hidden>Show more</button>
+    <div id="bar" hidden>
+      <span id="count" role="status"></span>
+      <button type="button" class="small" id="all">Select all shown</button>
+      <button type="button" class="small" id="undo">Undo</button>
+      <button type="button" class="small" id="delete">Delete</button>
+      <button type="button" class="small" id="done">Cancel</button>
+    </div>
   </section>
 </main>
 
@@ -247,11 +270,15 @@
     const reply = await fetch("/api/pages" + (before ? `?before=${encodeURIComponent(before)}` : ""));
     if (!reply.ok) return;
     const { pages, next } = await reply.json();
-    const cards = pages.map(({ title, made, png, pdf, sideways }) => {
-      const card = document.createElement("a");
-      card.href = pdf;
-      card.target = "_blank";
-      card.innerHTML = '<div class="sheet"><img alt="" loading="lazy"></div><span class="title"></span><time></time>';
+    const cards = pages.map(({ name, title, made, png, pdf, sideways }) => {
+      const card = document.createElement("div");
+      card.className = "card";
+      card.dataset.name = name;
+      card.innerHTML =
+        '<a target="_blank"><div class="sheet"><img alt="" loading="lazy"></div><span class="title"></span><time></time></a>' +
+        '<label class="tick"><input type="checkbox"></label>';
+      card.querySelector("a").href = pdf;
+      card.querySelector("input").setAttribute("aria-label", `Select ${title}`);
       card.querySelector(".sheet").classList.toggle("sideways", sideways);
       card.querySelector("img").src = png;
       card.querySelector(".title").textContent = title;
@@ -264,15 +291,104 @@
     else $("shelf").replaceChildren(...cards);
     nextPage = next;
     $("more").hidden = !next;
-    $("earlier").hidden = !$("shelf").children.length;
+    $("earlier").hidden = !$("shelf").children.length && $("bar").hidden;
+    setSelecting(before ? selecting : false);
     return cards[0];
   }
   $("more").addEventListener("click", async () => {
     $("more").disabled = true;
     const first = await listEarlier(nextPage).catch(() => say("Lost touch with the app. Check that it's still running on the computer, then try again.", true));
     $("more").disabled = false;
-    first?.focus({ preventScroll: true });
+    first?.querySelector(selecting ? "input" : "a").focus({ preventScroll: true });
   });
+
+  // Select mode: each card gets a checkbox, and a bar with the actions stays in view.
+  let selecting = false;
+  let deleted = []; // what Undo puts back
+  const ticked = () => [...document.querySelectorAll("#shelf .card:has(:checked)")];
+  const pagesText = (count) => `${count} page${count === 1 ? "" : "s"}`;
+
+  function setSelecting(on) {
+    selecting = on;
+    for (const card of $("shelf").children) {
+      card.querySelector("a").inert = on;
+      card.querySelector(".tick").hidden = !on;
+      if (!on) card.querySelector("input").checked = false;
+    }
+    $("hint").textContent = on ? "Tick the pages you don't want." : "Pick one to print it again.";
+    $("select").hidden = on || !$("shelf").children.length;
+    showBar();
+  }
+
+  function showBar() {
+    const count = ticked().length;
+    const canUndo = !selecting && deleted.length > 0;
+    $("bar").hidden = !selecting && !canUndo;
+    $("count").textContent = canUndo ? `Deleted ${pagesText(deleted.length)}.` : `${pagesText(count)} selected`;
+    $("all").hidden = $("delete").hidden = !selecting;
+    $("undo").hidden = !canUndo;
+    $("delete").disabled = !count;
+    $("delete").textContent = count ? `Delete ${pagesText(count)}` : "Delete";
+    $("done").textContent = selecting ? "Cancel" : "OK";
+  }
+
+  async function movePages(action, names) {
+    let reply;
+    try {
+      reply = await fetch(`/api/pages/${action}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ names }),
+      });
+    } catch {
+      throw new Error("Lost touch with the app. Nothing was changed.");
+    }
+    const result = await reply.json().catch(() => ({}));
+    if (!reply.ok) throw new Error(result.error || "Something went wrong. Refresh and try again.");
+    return result.names;
+  }
+
+  $("select").addEventListener("click", () => {
+    deleted = [];
+    setSelecting(true);
+    $("shelf").querySelector("input")?.focus({ preventScroll: true });
+  });
+  $("shelf").addEventListener("change", showBar);
+  $("all").addEventListener("click", () => {
+    for (const box of $("shelf").querySelectorAll("input")) box.checked = true;
+    showBar();
+  });
+  $("done").addEventListener("click", () => {
+    deleted = [];
+    setSelecting(false);
+    $("earlier").hidden = !$("shelf").children.length;
+  });
+  $("delete").addEventListener("click", async () => {
+    const cards = ticked();
+    $("delete").disabled = true;
+    try {
+      await movePages("delete", cards.map((card) => card.dataset.name));
+      deleted = cards.map((card) => card.dataset.name);
+      cards.forEach((card) => card.remove());
+      setSelecting(false);
+      $("undo").focus({ preventScroll: true });
+      if (!$("shelf").children.length && nextPage) await listEarlier(nextPage);
+    } catch (error) {
+      $("count").textContent = error.message;
+      $("delete").disabled = false;
+    }
+  });
+  $("undo").addEventListener("click", async () => {
+    try {
+      await movePages("restore", deleted);
+      deleted = [];
+      await listEarlier();
+      $("select").focus({ preventScroll: true });
+    } catch (error) {
+      $("count").textContent = error.message;
+    }
+  });
+
   listEarlier().catch(() => {}); // listModels already reports a lost connection
 
   $("idea").addEventListener("keydown", (event) => {

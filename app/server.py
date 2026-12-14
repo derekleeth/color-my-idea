@@ -29,6 +29,7 @@ from lineart import make_page, save_page  # noqa: E402
 from models import MODELS, installed  # noqa: E402
 
 PAGES = HERE.parent / "output" / "pages"
+DELETED = HERE.parent / "output" / "deleted"  # deleted pages wait here, so they can be put back
 COMFY_LOG = HERE.parent / "output" / "comfyui.log"
 COMFY_DIR = Path(os.environ.get("COMFYUI_DIR", r"D:\AI\ComfyUI\ComfyUI_windows_portable"))
 COMFY = "http://127.0.0.1:8188"
@@ -176,6 +177,9 @@ async def direct_visits_only(request, handler):
         direct = False
     if not direct:
         return problem("Open the app by its address.", 403)
+    # Other websites open in the same browser must not be able to draw or delete.
+    if request.method == "POST" and request.headers.get("Origin") != f"http://{request.host}":
+        return problem("Open the app itself to do that.", 403)
     return await handler(request)
 
 
@@ -184,9 +188,6 @@ def problem(message, status=400):
 
 
 async def create_page(request):
-    # Other websites open in the same browser must not be able to use this.
-    if request.headers.get("Origin") != f"http://{request.host}":
-        return problem("Open the app itself to draw pages.", 403)
     try:
         form = await request.post()
     except web.HTTPRequestEntityTooLarge:
@@ -258,6 +259,7 @@ def earlier_pages(before):
             continue  # not one of ours, or its picture is missing
         pages.append(
             {
+                "name": name,
                 "title": "From a photo" if title == "Photo" else title,
                 "made": time.strftime("%Y-%m-%dT%H:%M:%S", made),
                 "png": f"/pages/{name}.png",
@@ -270,6 +272,40 @@ def earlier_pages(before):
 
 async def list_pages(request):
     return web.json_response(await asyncio.to_thread(earlier_pages, request.query.get("before")))
+
+
+def move_pages(names, source, target):
+    """Move pages between folders. Returns the names that were moved."""
+    moved = []
+    for name in names:
+        # Page names never have dots or slashes, so this can't reach other files.
+        if not isinstance(name, str) or not re.fullmatch(r"[a-z0-9-]+", name):
+            continue
+        if not (source / f"{name}.pdf").is_file():
+            continue
+        for kind in (".png", ".pdf"):
+            if (source / f"{name}{kind}").is_file():
+                (source / f"{name}{kind}").replace(target / f"{name}{kind}")
+        moved.append(name)
+    return moved
+
+
+def page_mover(source, target):
+    async def handler(request):
+        try:
+            names = (await request.json())["names"]
+            if not isinstance(names, list):
+                raise TypeError
+        except (ValueError, KeyError, TypeError):
+            return problem("Pick some pages first.")
+        try:
+            moved = await asyncio.to_thread(move_pages, names, source, target)
+        except OSError as error:
+            print("Couldn't move a page:", error, file=sys.stderr)
+            return problem("Some pages are in use. Close them, refresh, and try again.", 500)
+        return web.json_response({"names": moved})
+
+    return handler
 
 
 async def list_models(request):
@@ -320,11 +356,14 @@ def main():
     if not (COMFY_DIR / "ComfyUI" / "main.py").exists():
         sys.exit(f"Can't find ComfyUI in {COMFY_DIR}. Set COMFYUI_DIR to its folder.")
     PAGES.mkdir(parents=True, exist_ok=True)
+    DELETED.mkdir(exist_ok=True)
     app = web.Application(client_max_size=MAX_UPLOAD, middlewares=[direct_visits_only])
     app.cleanup_ctx.append(background)
     app.router.add_get("/", home)
     app.router.add_get("/api/models", list_models)
     app.router.add_get("/api/pages", list_pages)
+    app.router.add_post("/api/pages/delete", page_mover(PAGES, DELETED))
+    app.router.add_post("/api/pages/restore", page_mover(DELETED, PAGES))
     app.router.add_post("/api/page", create_page)
     app.router.add_static("/pages", PAGES)
     wifi = "--wifi" in sys.argv
