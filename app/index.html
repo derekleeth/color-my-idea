@@ -57,10 +57,18 @@
   .row { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; justify-content: space-between; margin-top: 14px; }
   fieldset { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; padding: 0; border: 0; }
   legend { float: left; margin-right: 6px; padding: 8px 0; font-weight: 600; }
-  .age { position: relative; }
-  .age input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
-  .age span { display: block; padding: 6px 14px; border: 2px solid var(--ink); border-radius: 99px; background: var(--paper); }
-  .age input:checked + span { background: var(--ink); color: var(--paper); }
+  .choice { position: relative; }
+  .choice input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+  .photo { display: flex; gap: 14px; align-items: center; margin-top: 14px; }
+  .pick { position: relative; }
+  .pick input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+  .pick input::file-selector-button { cursor: pointer; }
+  .pick span, #remove { display: block; padding: 6px 14px; border: 2px solid var(--ink); border-radius: 12px; background: var(--paper); color: var(--ink); font-weight: 600; }
+  .pick input:hover + span, #remove:hover { background: var(--ink); color: var(--paper); }
+  #thumb { height: 88px; max-width: 180px; object-fit: cover; border: 3px solid var(--ink); border-radius: 12px; }
+  [hidden] { display: none !important; }
+  .choice span { display: block; padding: 6px 14px; border: 2px solid var(--ink); border-radius: 99px; background: var(--paper); }
+  .choice input:checked + span { background: var(--ink); color: var(--paper); }
   button {
     padding: 12px 26px;
     border: 3px solid var(--ink);
@@ -72,8 +80,9 @@
     cursor: pointer;
   }
   button:hover { background: #185fab; }
+  #go { flex: 1 1 100%; font-size: 20px; }
   button:disabled { background: var(--soft); cursor: default; }
-  textarea:focus-visible, button:focus-visible, a:focus-visible, .age input:focus-visible + span {
+  textarea:focus-visible, button:focus-visible, a:focus-visible, .choice input:focus-visible + span, .pick input:focus-visible + span {
     outline: 4px solid var(--blue);
     outline-offset: 3px;
   }
@@ -104,14 +113,22 @@
   <h1 aria-label="Color my idea"><span>Color</span> <span>my</span> <span>idea</span></h1>
 
   <form id="form">
-    <label for="idea">What should we draw?</label>
-    <textarea id="idea" rows="2" maxlength="300" required placeholder="A bunny riding a unicorn over a rainbow"></textarea>
+    <label for="idea" id="ask">What should we draw?</label>
+    <textarea id="idea" rows="2" maxlength="300" placeholder="A bunny riding a unicorn over a rainbow"></textarea>
+    <div class="photo">
+      <img id="thumb" alt="Your photo" hidden>
+      <label class="pick"><input type="file" id="photo" accept="image/*"><span id="pick-text">Use a photo</span></label>
+      <button type="button" id="remove" hidden>Remove photo</button>
+    </div>
     <div class="row">
       <fieldset>
         <legend>Age</legend>
-        <label class="age"><input type="radio" name="age" value="toddler"><span>2 to 3</span></label>
-        <label class="age"><input type="radio" name="age" value="kid" checked><span>4 to 7</span></label>
-        <label class="age"><input type="radio" name="age" value="big-kid"><span>8 and up</span></label>
+        <label class="choice"><input type="radio" name="age" value="toddler"><span>2 to 3</span></label>
+        <label class="choice"><input type="radio" name="age" value="kid" checked><span>4 to 7</span></label>
+        <label class="choice"><input type="radio" name="age" value="big-kid"><span>8 and up</span></label>
+      </fieldset>
+      <fieldset id="models" hidden>
+        <legend>Model</legend>
       </fieldset>
       <button id="go">Draw 3 pages</button>
     </div>
@@ -137,16 +154,12 @@
     return figure;
   }
 
-  async function drawPage(idea, age) {
+  async function drawPage(request) {
     let reply;
     try {
-      reply = await fetch("/api/page", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ idea, age }),
-      });
+      reply = await fetch("/api/page", { method: "POST", body: request });
     } catch {
-      throw new Error("The app isn't running. Start it again with start.bat.");
+      throw new Error("Lost touch with the app. Check that it's still running on the computer, then try again.");
     }
     const page = await reply.json().catch(() => ({}));
     if (!reply.ok) throw new Error(page.error || "Something went wrong. Try again.");
@@ -169,6 +182,44 @@
     figure.querySelector("figcaption").replaceChildren(link);
   }
 
+  // With a photo, the text box is for optional changes instead of the whole idea.
+  function showPhoto() {
+    const photo = $("photo").files[0];
+    URL.revokeObjectURL($("thumb").src);
+    if (photo) $("thumb").src = URL.createObjectURL(photo);
+    $("thumb").hidden = $("remove").hidden = !photo;
+    $("pick-text").textContent = photo ? "Change photo" : "Use a photo";
+    $("ask").textContent = photo ? "Anything to change? (optional)" : "What should we draw?";
+    $("idea").placeholder = photo ? "Add a wizard hat" : "A bunny riding a unicorn over a rainbow";
+  }
+  $("photo").addEventListener("change", showPhoto);
+  $("remove").addEventListener("click", () => {
+    $("photo").value = "";
+    showPhoto();
+    $("photo").focus();
+  });
+  showPhoto(); // the browser may keep the photo when the page reloads
+
+  // Offer the installed models, and remember the last one used.
+  async function listModels() {
+    const models = await (await fetch("/api/models")).json();
+    const last = localStorage.getItem("model");
+    const chosen = models.some((model) => model.id === last) ? last : models[0]?.id;
+    for (const { id, label } of models) {
+      const choice = document.createElement("label");
+      choice.className = "choice";
+      choice.innerHTML = '<input type="radio" name="model"><span></span>';
+      choice.firstChild.value = id;
+      choice.firstChild.checked = id === chosen;
+      choice.lastChild.textContent = label;
+      $("models").append(choice);
+    }
+    $("models").hidden = models.length < 2;
+    if (!models.length) say("No drawing model is installed. See the README for the files you need.", true);
+  }
+  $("models").addEventListener("change", (event) => localStorage.setItem("model", event.target.value));
+  listModels().catch(() => say("Lost touch with the app. Check that it's still running on the computer, then refresh.", true));
+
   $("idea").addEventListener("keydown", (event) => {
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
@@ -179,8 +230,13 @@
   $("form").addEventListener("submit", async (event) => {
     event.preventDefault();
     const idea = $("idea").value.trim();
-    if (!idea) return say("Type an idea first.", true);
-    const age = new FormData($("form")).get("age");
+    const photo = $("photo").files[0];
+    if (!idea && !photo) return say("Type an idea or add a photo first.", true);
+    const request = new FormData();
+    request.set("idea", idea);
+    request.set("age", new FormData($("form")).get("age"));
+    request.set("model", new FormData($("form")).get("model") ?? "");
+    if (photo) request.set("photo", photo);
 
     $("go").disabled = true;
     words.forEach((word) => word.classList.remove("done"));
@@ -192,7 +248,7 @@
       for (; current < COUNT; current++) {
         say(`Drawing page ${current + 1} of ${COUNT}…${current ? "" : " The first one can take a minute."}`);
         figures[current].querySelector(".sheet").textContent = "Drawing…";
-        show(figures[current], await drawPage(idea, age), idea, current + 1);
+        show(figures[current], await drawPage(request), idea || "from your photo", current + 1);
         words[current].classList.add("done");
       }
       say("Pick your favorite and print it.");

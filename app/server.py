@@ -1,4 +1,4 @@
-"""Color My Idea: type an idea, get coloring pages, print one.
+"""Color My Idea: type an idea or add a photo, get coloring pages, print one.
 
 Starts ComfyUI if it isn't already running. Use start.bat, or run this with
 ComfyUI's bundled Python, which already has everything it needs.
@@ -6,23 +6,27 @@ ComfyUI's bundled Python, which already has everything it needs.
 
 import asyncio
 import io
+import ipaddress
 import os
 import random
 import re
+import socket
 import subprocess
 import sys
 import time
+import uuid
 import webbrowser
 from pathlib import Path
 
 import aiohttp
 from aiohttp import web
-from PIL import Image
+from PIL import Image, ImageOps
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))  # ComfyUI's bundled Python leaves this out
 
 from lineart import make_page, save_page  # noqa: E402
+from models import MODELS, installed  # noqa: E402
 
 PAGES = HERE.parent / "output" / "pages"
 COMFY_LOG = HERE.parent / "output" / "comfyui.log"
@@ -32,6 +36,7 @@ PORT = int(os.environ.get("PORT", "8200"))
 
 WIDTH, HEIGHT = 896, 1152  # close to the shape of a Letter page
 MAX_IDEA = 300
+MAX_UPLOAD = 40 * 1024 * 1024  # bytes
 TIME_LIMIT = 300  # seconds for one drawing
 
 STYLES = {
@@ -44,36 +49,28 @@ PROMPT = (
     "Black and white children's coloring book page of {idea}. {style}. "
     "Pure white background, no shading, no gray, no color, no text."
 )
+# Photos are full of clutter, so each age says what to leave out.
+PHOTO_STYLES = {
+    "toddler": "Turn the main subject of this photo into a very simple cute cartoon for a toddler's coloring book. "
+    "Remove the entire background and leave it blank white. Extra thick black outlines, big rounded shapes, "
+    "only a few lines, no texture, no fur or hair strands, no patterns",
+    "kid": "Turn this photo into a simple cartoon page for a children's coloring book. "
+    "Keep the main subjects and their poses. Remove the clutter and keep just a few large, simple background "
+    "objects that fit the place. Thick clean black outlines, smooth surfaces with no texture, large empty areas to color in",
+    "big-kid": "Redraw this photo as a detailed children's coloring book page. "
+    "Keep the same subjects, poses and background. Clean black outlines with fun details to color in",
+}
+PHOTO_PROMPT = "{style}.{change} Only black outlines on pure white, no shading, no gray, no color, no text."
 
 
-def node(kind, **inputs):
-    return {"class_type": kind, "inputs": inputs}
-
-
-def workflow(prompt, seed):
-    """FLUX.2 klein 4B, as a ComfyUI graph."""
-    return {
-        "model": node("UNETLoader", unet_name="flux-2-klein-4b-fp8.safetensors", weight_dtype="default"),
-        "clip": node("CLIPLoader", clip_name="qwen_3_4b.safetensors", type="flux2"),
-        "vae": node("VAELoader", vae_name="flux2-vae.safetensors"),
-        "pos": node("CLIPTextEncode", clip=["clip", 0], text=prompt),
-        "neg": node("ConditioningZeroOut", conditioning=["pos", 0]),
-        "guider": node("CFGGuider", model=["model", 0], positive=["pos", 0], negative=["neg", 0], cfg=1.0),
-        "noise": node("RandomNoise", noise_seed=seed),
-        "sampler": node("KSamplerSelect", sampler_name="euler"),
-        "sigmas": node("Flux2Scheduler", steps=4, width=WIDTH, height=HEIGHT),
-        "latent": node("EmptyFlux2LatentImage", width=WIDTH, height=HEIGHT, batch_size=1),
-        "sample": node(
-            "SamplerCustomAdvanced",
-            noise=["noise", 0],
-            guider=["guider", 0],
-            sampler=["sampler", 0],
-            sigmas=["sigmas", 0],
-            latent_image=["latent", 0],
-        ),
-        "decode": node("VAEDecode", samples=["sample", 0], vae=["vae", 0]),
-        "save": node("PreviewImage", images=["decode", 0]),
-    }
+def prepare_photo(data):
+    """Turn an uploaded file into an upright picture of a size FLUX likes."""
+    with Image.open(io.BytesIO(data)) as photo:
+        photo = ImageOps.exif_transpose(photo).convert("RGBA")
+    # See-through areas would otherwise turn black.
+    photo = Image.alpha_composite(Image.new("RGBA", photo.size, "white"), photo).convert("RGB")
+    scale = (WIDTH * HEIGHT / (photo.width * photo.height)) ** 0.5
+    return photo.resize([max(256, round(side * scale / 16) * 16) for side in photo.size], Image.Resampling.LANCZOS)
 
 
 class DrawingError(Exception):
@@ -88,11 +85,30 @@ async def comfy_ready(http):
         return False
 
 
-async def draw(app, prompt, seed):
-    """Have ComfyUI make one drawing and return it as a picture."""
+async def draw(app, model, prompt, seed, photo=None):
+    """Have ComfyUI make one drawing, from a photo if given, and return it as a picture."""
+    await wait_for_comfy(app)
+    workflow = MODELS[model]["graph"]
+    if photo is None:
+        return await run(app, workflow(prompt, seed, (WIDTH, HEIGHT)))
+
+    data = io.BytesIO()
+    photo.save(data, "PNG")
+    name = f"color-my-idea-{uuid.uuid4().hex}.png"
+    form = aiohttp.FormData({"type": "temp"})
+    form.add_field("image", data.getvalue(), filename=name, content_type="image/png")
+    try:
+        async with app["http"].post(COMFY + "/upload/image", data=form) as reply:
+            reply.raise_for_status()
+        return await run(app, workflow(prompt, seed, photo.size, name))
+    finally:
+        # Don't leave family photos lying around.
+        (COMFY_DIR / "ComfyUI" / "temp" / name).unlink(missing_ok=True)
+
+
+async def wait_for_comfy(app):
     http = app["http"]
     give_up = time.monotonic() + TIME_LIMIT
-
     while not await comfy_ready(http):
         comfy = app["comfy"]
         if comfy and comfy.poll() is not None:
@@ -101,10 +117,14 @@ async def draw(app, prompt, seed):
             raise DrawingError("The drawing engine didn't start. Close this app and start it again.")
         await asyncio.sleep(1)
 
-    async with http.post(COMFY + "/prompt", json={"prompt": workflow(prompt, seed)}) as reply:
+
+async def run(app, graph):
+    http = app["http"]
+    give_up = time.monotonic() + TIME_LIMIT
+    async with http.post(COMFY + "/prompt", json={"prompt": graph}) as reply:
         if reply.status != 200:
             print("ComfyUI refused the job:", await reply.text(), file=sys.stderr)
-            raise DrawingError("The drawing engine couldn't start this page. Check that the FLUX files are installed.")
+            raise DrawingError("The drawing engine couldn't start this page. Try the other model, or restart the app.")
         job = (await reply.json())["prompt_id"]
 
     while True:
@@ -126,31 +146,68 @@ async def draw(app, prompt, seed):
         return Image.open(io.BytesIO(await reply.read()))
 
 
-async def create_page(request):
-    if request.content_type != "application/json":
-        return web.json_response({"error": "Expected JSON."}, status=415)
+@web.middleware
+async def direct_visits_only(request, handler):
+    """Answer only to this computer's own address, not to a website's name pointed at it."""
+    name = request.host.rsplit(":", 1)[0]
     try:
-        body = await request.json()
-        idea, age = " ".join(str(body["idea"]).split()).rstrip("."), body["age"]
-        style = STYLES[age]
-    except (ValueError, KeyError, TypeError):
-        return web.json_response({"error": "Type an idea and pick an age."}, status=400)
-    if not idea or len(idea) > MAX_IDEA:
-        return web.json_response({"error": f"Type an idea of up to {MAX_IDEA} characters."}, status=400)
+        direct = name == "localhost" or ipaddress.ip_address(name).is_private
+    except ValueError:
+        direct = False
+    if not direct:
+        return problem("Open the app by its address.", 403)
+    return await handler(request)
+
+
+def problem(message, status=400):
+    return web.json_response({"error": message}, status=status)
+
+
+async def create_page(request):
+    # Other websites open in the same browser must not be able to use this.
+    if request.headers.get("Origin") != f"http://{request.host}":
+        return problem("Open the app itself to draw pages.", 403)
+    try:
+        form = await request.post()
+    except web.HTTPRequestEntityTooLarge:
+        return problem(f"That photo is too big. Use one under {MAX_UPLOAD // 1024**2} MB.", 413)
+
+    idea = " ".join(str(form.get("idea", "")).split()).rstrip(".")
+    age = form.get("age")
+    upload = form.get("photo")
+    if age not in STYLES:
+        return problem("Pick an age.")
+    model = form.get("model")
+    if model not in installed(COMFY_DIR / "ComfyUI" / "models"):
+        return problem("That model isn't installed. Pick another one.")
+    if len(idea) > MAX_IDEA:
+        return problem(f"Keep it under {MAX_IDEA} characters.")
+
+    photo = None
+    if isinstance(upload, web.FileField):
+        try:
+            photo = await asyncio.to_thread(prepare_photo, upload.file.read())
+        except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+            return problem("That photo couldn't be opened. Use a JPG, PNG or WebP picture.")
+        prompt = PHOTO_PROMPT.format(change=f" Also change this: {idea}." if idea else "", style=PHOTO_STYLES[age])
+    elif idea:
+        prompt = PROMPT.format(idea=idea, style=STYLES[age])
+    else:
+        return problem("Type an idea or add a photo.")
 
     seed = random.randrange(2**32)
-    slug = re.sub(r"[^a-z0-9]+", "-", idea.lower())[:40].strip("-") or "page"
-    name = f"{time.strftime('%Y%m%d-%H%M%S')}-{slug}-{seed}"
+    slug = re.sub(r"[^a-z0-9]+", "-", idea.lower())[:40].strip("-") or ("photo" if photo else "page")
+    name = f"{time.strftime('%Y%m%d-%H%M%S')}-{slug}-{model}-{seed}"
     try:
         async with request.app["one_at_a_time"]:
-            picture = await draw(request.app, PROMPT.format(idea=idea, style=style), seed)
+            picture = await draw(request.app, model, prompt, seed, photo)
         page = await asyncio.to_thread(make_page, picture)
         await asyncio.to_thread(save_page, page, PAGES / name)
     except (DrawingError, ValueError) as error:
-        return web.json_response({"error": str(error)}, status=502)
+        return problem(str(error), 502)
     except aiohttp.ClientError as error:
         print("Lost ComfyUI:", error, file=sys.stderr)
-        return web.json_response({"error": "Lost touch with the drawing engine. Try again."}, status=502)
+        return problem("Lost touch with the drawing engine. Try again.", 502)
     return web.json_response(
         {
             "png": f"/pages/{name}.png",
@@ -158,6 +215,11 @@ async def create_page(request):
             "sideways": page.width > page.height,
         }
     )
+
+
+async def list_models(request):
+    ready = installed(COMFY_DIR / "ComfyUI" / "models")
+    return web.json_response([{"id": key, "label": MODELS[key]["label"]} for key in ready])
 
 
 async def home(request):
@@ -189,17 +251,33 @@ async def background(app):
     await app["http"].close()
 
 
+def wifi_address():
+    """This computer's address on the home network. Nothing is actually sent."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        try:
+            probe.connect(("192.0.2.1", 9))
+            return probe.getsockname()[0]
+        except OSError:
+            return None
+
+
 def main():
     if not (COMFY_DIR / "ComfyUI" / "main.py").exists():
         sys.exit(f"Can't find ComfyUI in {COMFY_DIR}. Set COMFYUI_DIR to its folder.")
     PAGES.mkdir(parents=True, exist_ok=True)
-    app = web.Application()
+    app = web.Application(client_max_size=MAX_UPLOAD, middlewares=[direct_visits_only])
     app.cleanup_ctx.append(background)
     app.router.add_get("/", home)
+    app.router.add_get("/api/models", list_models)
     app.router.add_post("/api/page", create_page)
     app.router.add_static("/pages", PAGES)
-    # Only this computer can reach it.
-    web.run_app(app, host="127.0.0.1", port=PORT)
+    wifi = "--wifi" in sys.argv
+    print(f"\n  On this computer:  http://127.0.0.1:{PORT}", flush=True)
+    if wifi:
+        print(f"  On your phone:     http://{wifi_address() or 'not connected to Wi-Fi'}:{PORT}", flush=True)
+        print("  Anyone on your Wi-Fi can use it while this window is open.", flush=True)
+    # Without --wifi, only this computer can reach it. ComfyUI itself is never shared.
+    web.run_app(app, host="0.0.0.0" if wifi else "127.0.0.1", port=PORT, print=None)
 
 
 if __name__ == "__main__":
