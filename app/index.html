@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Color My Idea</title>
+<style>
+  :root {
+    --ink: #17171c;
+    --desk: #dfe8ee;
+    --paper: #fff;
+    --soft: #51606b;
+    --red: #e5383b;
+    --blue: #1f75d1;
+    --green: #2f9e44;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 40px 16px 64px;
+    background: var(--desk);
+    color: var(--ink);
+    font: 18px/1.45 "Segoe UI", system-ui, sans-serif;
+  }
+  main { max-width: 1080px; margin: 0 auto; }
+
+  /* The title starts as an outline. Each finished page colors in a word. */
+  h1 {
+    margin: 0 0 24px;
+    font: 900 clamp(44px, 9vw, 92px)/1 "Arial Rounded MT Bold", "Segoe UI Black", system-ui, sans-serif;
+    letter-spacing: .01em;
+    text-align: center;
+  }
+  h1 span {
+    color: var(--paper);
+    -webkit-text-stroke: 5px var(--ink);
+    paint-order: stroke fill;
+    transition: color .6s;
+  }
+  h1 .done:nth-child(1) { color: var(--red); }
+  h1 .done:nth-child(2) { color: var(--blue); }
+  h1 .done:nth-child(3) { color: var(--green); }
+
+  form { max-width: 680px; margin: 0 auto; }
+  label[for=idea] { display: block; margin-bottom: 6px; font-weight: 600; }
+  textarea {
+    width: 100%;
+    padding: 14px 16px;
+    border: 3px solid var(--ink);
+    border-radius: 14px;
+    background: var(--paper);
+    color: inherit;
+    font: inherit;
+    font-size: 22px;
+    resize: vertical;
+  }
+  .row { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; justify-content: space-between; margin-top: 14px; }
+  fieldset { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; padding: 0; border: 0; }
+  legend { float: left; margin-right: 6px; padding: 8px 0; font-weight: 600; }
+  .age { position: relative; }
+  .age input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+  .age span { display: block; padding: 6px 14px; border: 2px solid var(--ink); border-radius: 99px; background: var(--paper); }
+  .age input:checked + span { background: var(--ink); color: var(--paper); }
+  button {
+    padding: 12px 26px;
+    border: 3px solid var(--ink);
+    border-radius: 14px;
+    background: var(--blue);
+    color: #fff;
+    font: inherit;
+    font-weight: 700;
+    cursor: pointer;
+  }
+  button:hover { background: #185fab; }
+  button:disabled { background: var(--soft); cursor: default; }
+  textarea:focus-visible, button:focus-visible, a:focus-visible, .age input:focus-visible + span {
+    outline: 4px solid var(--blue);
+    outline-offset: 3px;
+  }
+
+  #status { min-height: 28px; margin: 22px 0; text-align: center; color: var(--soft); }
+  #status.error { color: #a61e21; font-weight: 600; }
+
+  #sheets { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 28px; align-items: center; }
+  figure { margin: 0; text-align: center; }
+  .sheet {
+    display: grid;
+    place-items: center;
+    aspect-ratio: 8.5 / 11;
+    background: var(--paper);
+    box-shadow: 0 1px 2px #17171c33, 0 10px 24px #17171c22;
+    color: var(--soft);
+  }
+  .sheet.sideways { aspect-ratio: 11 / 8.5; }
+  .sheet img { display: block; width: 100%; }
+  figcaption { min-height: 44px; margin-top: 14px; }
+  figcaption a { display: inline-block; padding: 8px 20px; border: 3px solid var(--ink); border-radius: 12px; background: var(--paper); color: var(--ink); font-weight: 700; text-decoration: none; }
+  figcaption a:hover { background: var(--ink); color: var(--paper); }
+  @media (prefers-reduced-motion: reduce) { h1 span { transition: none; } }
+</style>
+</head>
+<body>
+<main>
+  <h1 aria-label="Color my idea"><span>Color</span> <span>my</span> <span>idea</span></h1>
+
+  <form id="form">
+    <label for="idea">What should we draw?</label>
+    <textarea id="idea" rows="2" maxlength="300" required placeholder="A bunny riding a unicorn over a rainbow"></textarea>
+    <div class="row">
+      <fieldset>
+        <legend>Age</legend>
+        <label class="age"><input type="radio" name="age" value="toddler"><span>2 to 3</span></label>
+        <label class="age"><input type="radio" name="age" value="kid" checked><span>4 to 7</span></label>
+        <label class="age"><input type="radio" name="age" value="big-kid"><span>8 and up</span></label>
+      </fieldset>
+      <button id="go">Draw 3 pages</button>
+    </div>
+  </form>
+
+  <p id="status" role="status"></p>
+  <section id="sheets" aria-label="Coloring pages"></section>
+</main>
+
+<script>
+  const COUNT = 3;
+  const $ = (id) => document.getElementById(id);
+  const words = document.querySelectorAll("h1 span");
+
+  function say(text, isError = false) {
+    $("status").textContent = text;
+    $("status").classList.toggle("error", isError);
+  }
+
+  function blankSheet() {
+    const figure = document.createElement("figure");
+    figure.innerHTML = '<div class="sheet">Waiting</div><figcaption></figcaption>';
+    return figure;
+  }
+
+  async function drawPage(idea, age) {
+    let reply;
+    try {
+      reply = await fetch("/api/page", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ idea, age }),
+      });
+    } catch {
+      throw new Error("The app isn't running. Start it again with start.bat.");
+    }
+    const page = await reply.json().catch(() => ({}));
+    if (!reply.ok) throw new Error(page.error || "Something went wrong. Try again.");
+    return page;
+  }
+
+  function show(figure, page, idea, number) {
+    const sheet = figure.querySelector(".sheet");
+    const picture = new Image();
+    picture.src = page.png;
+    picture.alt = `Coloring page ${number}: ${idea}`;
+    sheet.classList.toggle("sideways", page.sideways);
+    sheet.replaceChildren(picture);
+
+    const link = document.createElement("a");
+    link.href = page.pdf;
+    link.target = "_blank";
+    link.textContent = "Open to print";
+    link.setAttribute("aria-label", `Open page ${number} to print`);
+    figure.querySelector("figcaption").replaceChildren(link);
+  }
+
+  $("idea").addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      if (!$("go").disabled) $("form").requestSubmit();
+    }
+  });
+
+  $("form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const idea = $("idea").value.trim();
+    if (!idea) return say("Type an idea first.", true);
+    const age = new FormData($("form")).get("age");
+
+    $("go").disabled = true;
+    words.forEach((word) => word.classList.remove("done"));
+    const figures = Array.from({ length: COUNT }, blankSheet);
+    $("sheets").replaceChildren(...figures);
+
+    let current = 0;
+    try {
+      for (; current < COUNT; current++) {
+        say(`Drawing page ${current + 1} of ${COUNT}…${current ? "" : " The first one can take a minute."}`);
+        figures[current].querySelector(".sheet").textContent = "Drawing…";
+        show(figures[current], await drawPage(idea, age), idea, current + 1);
+        words[current].classList.add("done");
+      }
+      say("Pick your favorite and print it.");
+    } catch (error) {
+      figures.slice(current).forEach((figure) => figure.remove());
+      say(error.message, true);
+    }
+    $("go").disabled = false;
+  });
+</script>
+</body>
+</html>
